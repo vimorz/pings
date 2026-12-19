@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -8,6 +9,39 @@
 #include <vector>
 
 #include <pings/async_pinger.hpp>
+#include <ping_session.hpp>
+
+namespace pings::detail
+{
+    struct AsyncPingerTestAccess
+    {
+        static void useResolveTimer(
+            AsyncPinger &pinger,
+            std::promise<void> &waiting,
+            bool &timerCancelled)
+        {
+            pinger.startResolveOverride_ =
+                [&pinger, &waiting, &timerCancelled](PingSession &session)
+            {
+                using namespace std::chrono_literals;
+
+                session.resolveTimer =
+                    std::make_unique<boost::asio::steady_timer>(
+                        pinger.ioContext_);
+
+                session.resolveTimer->expires_after(5s);
+                session.resolveTimer->async_wait(
+                    [&timerCancelled](const boost::system::error_code &ec)
+                    {
+                        timerCancelled =
+                            ec == boost::asio::error::operation_aborted;
+                    });
+
+                waiting.set_value();
+            };
+        }
+    };
+}
 
 namespace
 {
@@ -319,6 +353,70 @@ namespace
         expect(completionCallbacks == 1, "batch completion is not repeated");
         expect(progress == expectedProgress, "batch progress is not repeated");
     }
+
+    void testStopPartiallyCompletedBatch()
+    {
+        using namespace std::chrono_literals;
+
+        std::promise<void> waiting;
+        auto resolveStarted = waiting.get_future();
+        bool timerCancelled = false;
+
+        std::vector<pings::PingResult> results;
+        int completionCallbacks = 0;
+
+        auto pinger = pings::AsyncPinger::create();
+        pings::detail::AsyncPingerTestAccess::useResolveTimer(
+            *pinger, waiting, timerCancelled);
+
+        pings::PingOptions mismatch{};
+        mismatch.addressFamily = pings::AddressFamily::IPv6;
+
+        const std::vector<pings::PingTarget> targets{
+            {"127.0.0.1", mismatch},
+            {"pending.invalid", pings::PingOptions{}},
+        };
+
+        auto worker = std::async(
+            std::launch::async,
+            [&, pinger]
+            {
+                [[maybe_unused]] auto handle = pinger->pingBatch(
+                    targets,
+                    [&](const std::vector<pings::PingResult> &batchResults)
+                    {
+                        ++completionCallbacks;
+                        results = batchResults;
+                    });
+
+                pinger->run();
+            });
+
+        const bool reachedWait =
+            resolveStarted.wait_for(2s) == std::future_status::ready;
+
+        pinger->stop();
+        worker.get();
+
+        expect(reachedWait, "second target started waiting");
+        expect(timerCancelled, "stop cancels the pending timer");
+        expect(completionCallbacks == 1, "batch completes exactly once");
+        expect(results.size() == targets.size(), "one result per target");
+
+        if (results.size() == targets.size())
+        {
+            expect(
+                results[0].host == targets[0].host &&
+                    results[0].status == pings::PingStatus::InvalidOptions,
+                "stop preserves the first result at its input position");
+
+            expect(
+                results[1].host == targets[1].host &&
+                    results[1].status == pings::PingStatus::Stopped &&
+                    !results[1].requestSent,
+                "pending target reports stopped without sending");
+        }
+    }
 }
 
 int main()
@@ -330,6 +428,7 @@ int main()
         testProgressCallbackExceptionIsolation();
         testCompletionCallbackExceptionIsolation();
         testStopPendingBatch();
+        testStopPartiallyCompletedBatch();
     }
     catch (const std::exception &error)
     {

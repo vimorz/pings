@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ namespace pings
         struct PingSession;
         struct RepeatState;
         enum class PingerState;
+        struct AsyncPingerTestAccess;
     }
 
     // Асинхронный пингер с одним io_context.
@@ -41,6 +43,7 @@ namespace pings
     {
         friend class PingHandle;
         friend class RepeatHandle;
+        friend struct detail::AsyncPingerTestAccess;
 
     public:
         using Ptr = std::shared_ptr<AsyncPinger>;
@@ -78,7 +81,20 @@ namespace pings
         // Запуск обработки событий (блокирует текущий поток)
         void run();
         // Запрашивает остановку AsyncPinger
-        // Активные операции завершаются асинхронно со статусом Stopped
+        // Queues a stop request; returns without waiting for completion.
+        // May be called from another thread while the caller retains
+        // shared ownership of this instance.
+        //
+        // The request takes effect when run() executes its handler.
+        // Completed results remain unchanged; unfinished operations
+        // complete asynchronously with Stopped.
+        //
+        // Repeated requests are allowed. A stopped instance cannot
+        // accept new work.
+        //
+        // If run() has already returned naturally, the request remains queued
+        // until run() is called again. This call does not guarantee
+        // a bounded shutdown time for the OS resolver.
         void stop();
 
     private:
@@ -139,6 +155,7 @@ namespace pings
         bool hasPendingWork() const noexcept;
 
         boost::asio::io_context ioContext_;
+        std::function<void(detail::PingSession &)> startResolveOverride_;
 
         boost::asio::ip::icmp::socket socket_;
         boost::asio::ip::icmp::socket socketV6_;

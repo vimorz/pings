@@ -315,6 +315,10 @@ if(BUILD_TESTING)
         tests/batch_api_test.cpp
     )
 
+    target_include_directories(pings_batch_api_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/detail"
+    )
+
     set_tests_properties(batch_api PROPERTIES
         TIMEOUT 10
     )
