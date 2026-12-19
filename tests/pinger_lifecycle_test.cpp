@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -327,6 +328,179 @@ namespace
         expect(followingCallbacks == 1, "other stop callback is not repeated");
     }
 
+    void testStopFromAnotherThread()
+    {
+        using namespace std::chrono_literals;
+
+        auto pinger = pings::AsyncPinger::create();
+
+        std::promise<void> callbackEntered;
+        auto entered = callbackEntered.get_future();
+
+        std::promise<void> releaseCallback;
+        auto release = releaseCallback.get_future();
+
+        int callbackCount = 0;
+        auto status = pings::PingStatus::InternalError;
+        bool rejectedAfterStop = false;
+
+        auto worker = std::async(
+            std::launch::async,
+            [&, pinger]
+            {
+                pings::PingOptions options{};
+                options.replyTimeout = -1ms;
+
+                [[maybe_unused]] auto handle = pinger->pingAsync(
+                    "127.0.0.1",
+                    options,
+                    [&](const pings::PingResult &result)
+                    {
+                        ++callbackCount;
+                        status = result.status;
+                        callbackEntered.set_value();
+                        release.wait();
+                    });
+
+                pinger->run();
+
+                try
+                {
+                    [[maybe_unused]] auto afterStop =
+                        pinger->pingAsync(
+                            "127.0.0.1",
+                            options,
+                            [](const pings::PingResult &) {});
+                }
+                catch (const std::logic_error &)
+                {
+                    rejectedAfterStop = true;
+                }
+
+                pinger->run();
+            });
+
+        const bool reachedCallback =
+            entered.wait_for(2s) == std::future_status::ready;
+
+        if (reachedCallback)
+        {
+            pinger->stop();
+            pinger->stop();
+        }
+
+        // Release the worker even if the readiness check failed.
+        releaseCallback.set_value();
+        worker.get();
+
+        expect(reachedCallback, "worker entered callback");
+        expect(callbackCount == 1, "callback occurs exactly once");
+        expect(
+            status == pings::PingStatus::InvalidOptions,
+            "completed result survives stop request");
+        expect(
+            rejectedAfterStop,
+            "cross-thread stop prevents subsequent work");
+    }
+
+    void testCrossThreadStopBeforeRun()
+    {
+        auto pinger = pings::AsyncPinger::create();
+
+        int callbackCount = 0;
+        auto status = pings::PingStatus::InternalError;
+        bool requestSent = true;
+        bool callbackWasDeferred = false;
+
+        pinger->stop();
+
+        auto worker = std::async(
+            std::launch::async,
+            [&, pinger]
+            {
+                [[maybe_unused]] auto handle = pinger->pingAsync(
+                    "127.0.0.1",
+                    pings::PingOptions{},
+                    [&](const pings::PingResult &result)
+                    {
+                        ++callbackCount;
+                        status = result.status;
+                        requestSent = result.requestSent;
+                    });
+
+                callbackWasDeferred = callbackCount == 0;
+
+                pinger->run();
+                pinger->run();
+            });
+
+        worker.get();
+
+        expect(
+            callbackWasDeferred,
+            "pre-run stop completion is deferred");
+        expect(
+            callbackCount == 1,
+            "pre-run stop completes operation exactly once");
+        expect(
+            status == pings::PingStatus::Stopped,
+            "cross-thread request survives until run");
+        expect(
+            !requestSent,
+            "pre-run stop prevents sending");
+    }
+
+    void testStopAfterNaturalCompletion()
+    {
+        auto pinger = pings::AsyncPinger::create();
+
+        pings::PingOptions options{};
+        options.addressFamily = pings::AddressFamily::IPv6;
+
+        int callbackCount = 0;
+        auto status = pings::PingStatus::InternalError;
+
+        const auto callback = [&](const pings::PingResult &result)
+        {
+            ++callbackCount;
+            status = result.status;
+        };
+
+        [[maybe_unused]] auto handle =
+            pinger->pingAsync("127.0.0.1", options, callback);
+
+        pinger->run();
+
+        expect(callbackCount == 1, "session completes before stop");
+        expect(
+            status == pings::PingStatus::InvalidOptions,
+            "session reports family mismatch");
+
+        auto requester = std::async(std::launch::async, [pinger]
+                                    { pinger->stop(); });
+        requester.get();
+
+        pinger->run();
+
+        expect(callbackCount == 1, "late stop does not repeat callback");
+        expect(
+            status == pings::PingStatus::InvalidOptions,
+            "late stop preserves the completed result");
+
+        bool rejected = false;
+        try
+        {
+            [[maybe_unused]] auto afterStop =
+                pinger->pingAsync("127.0.0.1", options, callback);
+        }
+        catch (const std::logic_error &)
+        {
+            rejected = true;
+        }
+
+        expect(rejected, "next run processes the late stop request");
+    }
+
     void runScenario(std::string_view name, void (*scenario)())
     {
         const int failuresBefore = failures;
@@ -380,6 +554,18 @@ int main()
     runScenario(
         "repeated stop with callback exception",
         testRepeatedStopWithCallbackException);
+
+    runScenario(
+        "stop from another thread",
+        testStopFromAnotherThread);
+
+    runScenario(
+        "cross-thread stop before run",
+        testCrossThreadStopBeforeRun);
+
+    runScenario(
+        "stop after natural completion",
+        testStopAfterNaturalCompletion);
 
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

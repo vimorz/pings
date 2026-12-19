@@ -665,6 +665,12 @@ namespace pings
             }
         }
 
+        if (startResolveOverride_)
+        {
+            startResolveOverride_(*session);
+            return;
+        }
+
         auto resolver = std::make_shared<boost::asio::ip::icmp::resolver>(ioContext_);
 
         // DNS resolution has a separate deadline from waiting for an Echo Reply.
@@ -875,7 +881,6 @@ namespace pings
 
         try
         {
-
 
             // Arm receive first: a loopback reply may arrive before the send handler.
             startReceive();

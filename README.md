@@ -67,8 +67,13 @@ int main()
 ```
 
 `run()` processes asynchronous operations and blocks the calling thread.
-Initiate operations on the same thread; concurrent use of an instance is
-not currently supported.
+Initiate operations and call `run()` on the same thread. Another thread
+may call `stop()` while holding its own `std::shared_ptr` to the pinger.
+
+`stop()` queues a request and returns. When `run()` processes it, completed
+results stay unchanged and unfinished operations complete with `Stopped`.
+If `run()` has already finished naturally, the request waits for the next
+`run()`. Allow for the OS resolver when waiting for the worker to finish.
 
 The example uses raw sockets. Running ping operations requires appropriate
 OS privileges: an elevated process on Windows, or root/CAP_NET_RAW on Linux.
