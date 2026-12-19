@@ -71,16 +71,26 @@ class PingsConan(ConanFile):
             return
 
         ftxui = self.dependencies["ftxui"]
-
+        components = ftxui.cpp_info.components.values()
         libdir = (
             Path(ftxui.package_folder)
             / "lib"
-            / str(self.settings.build_type)
+            / str(ftxui.settings.build_type)
         )
 
-        libdir = str(libdir.resolve())
+        expected_libs = [
+            lib
+            for component in components
+            for lib in component.libs
+        ]
 
+        if not expected_libs or not all(
+            (libdir / f"{lib}.lib").is_file() for lib in expected_libs
+        ):
+            return
+
+        libdir = str(libdir.resolve())
         ftxui.cpp_info.libdirs = [libdir]
 
-        for component in ftxui.cpp_info.components.values():
+        for component in components:
             component.libdirs = [libdir]
