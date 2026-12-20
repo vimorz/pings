@@ -17,6 +17,10 @@ On Linux, real checks require permission to open raw sockets (for example,
 `CAP_NET_RAW`). Launch without arguments for an offline demo. In that mode
 no packets are sent and no elevated privileges are needed.
 
+Both modes require an interactive terminal on stdin and stdout. Without
+one, `pings_tui` prints an error to stderr and exits before drawing the
+screen. If the terminal disconnects during a session, the UI exits.
+
 ## Configure your hosts
 
 The path argument is relative to the current working directory. Use quotes

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <future>
+#include <iostream>
 #include <optional>
 #include <thread>
 #include <stdexcept>
@@ -23,10 +24,37 @@
 #include "tui/app_model.hpp"
 #include "tui/demo_source.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <poll.h>
+#include <unistd.h>
+#endif
+
 namespace ui
 {
     namespace
     {
+        bool terminalAvailable()
+        {
+#ifdef _WIN32
+            DWORD mode = 0;
+            return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) &&
+                   GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode);
+#else
+            if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+            {
+                return false;
+            }
+
+            // A disconnected terminal can still have open file descriptors.
+            pollfd streams[] = {{STDIN_FILENO, 0, 0}, {STDOUT_FILENO, 0, 0}};
+            constexpr short disconnected = POLLHUP | POLLERR | POLLNVAL;
+            return poll(streams, 2, 0) <= 0 ||
+                   ((streams[0].revents | streams[1].revents) & disconnected) == 0;
+#endif
+        }
+
         std::string formatLatency(const std::optional<int> &latency)
         {
             if (!latency)
@@ -339,6 +367,12 @@ namespace ui
     {
         using namespace ftxui;
 
+        if (!terminalAvailable())
+        {
+            std::cerr << "pings_tui requires a terminal on stdin and stdout.\n";
+            return 1;
+        }
+
         const bool demoMode = mode == UiMode::Demo;
 
         std::vector<std::size_t> targetRows;
@@ -497,6 +531,11 @@ namespace ui
 
         auto root = CatchEvent(renderer, [&](Event event)
                                {
+                                if (event == Event::Custom && !terminalAvailable())
+                                {
+                                    screen.ExitLoopClosure()();
+                                    return true;
+                                }
                                 if (event == Event::Character('q'))
                                 {
                                     monitoring = false;
